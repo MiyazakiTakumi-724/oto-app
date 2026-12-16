@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>oto</title>
   <meta name="description" content="自分の音楽ファイルとYouTube公式プレイヤーで聴く、スマホ向け音楽プレイヤー">
-  <meta name="theme-color" content="#121212">
+  <meta name="theme-color" content="#0f0f12">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -26,17 +26,18 @@
 </head>
 
 <body>
-  <header class="topbar">
-    <h1 id="viewTitle">ライブラリ</h1>
-    <button id="backBtn" class="icon-btn hidden" aria-label="戻る">
-      <svg viewBox="0 0 24 24">
-        <path d="M15 5l-7 7 7 7" />
-      </svg>
-    </button>
-    <img class="brand" src="icons/icon.svg" alt="oto" width="30" height="30">
-  </header>
+  <div id="appShell" class="app-shell">
+    <header class="topbar">
+      <h1 id="viewTitle">ライブラリ</h1>
+      <button id="backBtn" class="icon-btn hidden" aria-label="戻る">
+        <svg viewBox="0 0 24 24">
+          <path d="M15 5l-7 7 7 7" />
+        </svg>
+      </button>
+      <img class="brand" src="icons/icon.svg" alt="oto" width="30" height="30">
+    </header>
 
-  <main id="main">
+    <main id="main">
     <!-- ライブラリ -->
     <section id="view-library" class="view">
       <div id="syncBanner" class="sync-banner hidden">
@@ -132,7 +133,7 @@
       <p class="muted small sound-note">ライブラリの曲(YouTubeから取り込んだ曲を含む)に効きます。以前に追加した埋め込み形式のYouTubeの曲は、公式プレイヤーの音声に手を加えられないため、再生速度だけが反映されます。</p>
 
       <div class="card">
-        <h2>音量</h2>
+        <h2>音量・出力<span class="card-badge" data-card-status="volume"></span></h2>
         <div class="setting">
           <div class="setting-head">
             <label for="fxVolume">アプリの音量</label>
@@ -141,16 +142,27 @@
           <input id="fxVolume" type="range" min="0" max="100" step="1">
           <p class="muted small">スマホ本体の音量とは別に、このアプリの音量を調整します。再生画面からも変えられます。</p>
         </div>
+        <div class="setting">
+          <div class="setting-head">
+            <label for="fxBalance">左右バランス</label>
+            <output id="fxBalanceVal" for="fxBalance"></output>
+          </div>
+          <input id="fxBalance" type="range" min="-100" max="100" step="5" data-default="0">
+        </div>
+        <label class="switch-row" for="fxMono">
+          <span><b>モノラル再生（片耳モード）</b><span class="muted small">左右の音を1つにまとめ、片耳のイヤホンでも全パートが聴こえます</span></span>
+          <input id="fxMono" type="checkbox" class="switch">
+        </label>
       </div>
 
       <div class="card">
-        <h2>曲のつなぎ方</h2>
+        <h2>曲のつなぎ方<span class="card-badge" data-card-status="transition"></span></h2>
         <div class="setting">
           <div class="setting-head">
             <label for="fxCrossfade">クロスフェード</label>
             <output id="fxCrossfadeVal" for="fxCrossfade"></output>
           </div>
-          <input id="fxCrossfade" type="range" min="0" max="12" step="1">
+          <input id="fxCrossfade" type="range" min="0" max="12" step="1" data-default="0">
           <p class="muted small">曲の終わりと次の曲の始まりを重ねて、途切れずにつなぎます。</p>
         </div>
         <label class="switch-row" for="fxTrim">
@@ -160,7 +172,7 @@
       </div>
 
       <div class="card">
-        <h2>音質</h2>
+        <h2>音質<span class="card-badge" data-card-status="quality"></span></h2>
         <label class="switch-row" for="fxNormalize">
           <span><b>音量の自動調整</b><span class="muted small">曲ごとの音量の差をそろえます</span></span>
           <input id="fxNormalize" type="checkbox" class="switch">
@@ -170,14 +182,23 @@
           <input id="fxNight" type="checkbox" class="switch">
         </label>
         <div class="setting">
+          <div class="setting-head">
+            <label for="fxBassBoost">クリアベース</label>
+            <output id="fxBassBoostVal" for="fxBassBoost"></output>
+          </div>
+          <input id="fxBassBoost" type="range" min="0" max="100" step="5" data-default="0">
+          <p class="muted small">低音域に倍音と厚みを足し、イヤホンでも割れにくく輪郭のある低音にします。</p>
+        </div>
+        <div class="setting">
           <div class="setting-head"><span>イコライザー</span></div>
           <div id="fxPresets" class="chips"></div>
+          <canvas id="eqCurve" class="eq-curve" aria-hidden="true"></canvas>
           <div id="fxEq" class="eq"></div>
         </div>
       </div>
 
       <div class="card">
-        <h2>立体音響</h2>
+        <h2>立体音響<span class="card-badge" data-card-status="spatial"></span></h2>
         <p class="muted small">イヤホンやヘッドホンで聴くと効果がわかりやすくなります。</p>
         <div class="setting">
           <div class="setting-head"><span>モード</span></div>
@@ -193,27 +214,27 @@
             <label for="fxSpatialAmount">効果の強さ</label>
             <output id="fxSpatialAmountVal" for="fxSpatialAmount"></output>
           </div>
-          <input id="fxSpatialAmount" type="range" min="0" max="100" step="5">
+          <input id="fxSpatialAmount" type="range" min="0" max="100" step="5" data-default="80">
         </div>
         <div id="fxRotationRow" class="setting">
           <div class="setting-head">
             <label for="fxRotation">1周する時間</label>
             <output id="fxRotationVal" for="fxRotation"></output>
           </div>
-          <input id="fxRotation" type="range" min="2" max="30" step="1">
+          <input id="fxRotation" type="range" min="2" max="30" step="1" data-default="8">
         </div>
         <div class="setting">
           <div class="setting-head">
             <label for="fxWidth">ステレオ拡張</label>
             <output id="fxWidthVal" for="fxWidth"></output>
           </div>
-          <input id="fxWidth" type="range" min="0" max="100" step="5">
+          <input id="fxWidth" type="range" min="0" max="100" step="5" data-default="0">
           <p class="muted small">左右の広がりを強くして、音を広く感じさせます。</p>
         </div>
       </div>
 
       <div class="card">
-        <h2>ボーカルと伴奏</h2>
+        <h2>ボーカルと伴奏<span class="card-badge" data-card-status="vocal"></span></h2>
         <div id="fxVocalPresets" class="chips">
           <button type="button" class="chip" data-vocal="100" data-inst="100">そのまま</button>
           <button type="button" class="chip" data-vocal="0" data-inst="100">カラオケ</button>
@@ -225,48 +246,72 @@
             <label for="fxVocal">ボーカル</label>
             <output id="fxVocalVal" for="fxVocal"></output>
           </div>
-          <input id="fxVocal" type="range" min="0" max="200" step="5">
+          <input id="fxVocal" type="range" min="0" max="200" step="5" data-default="100">
         </div>
         <div class="setting">
           <div class="setting-head">
             <label for="fxInst">伴奏</label>
             <output id="fxInstVal" for="fxInst"></output>
           </div>
-          <input id="fxInst" type="range" min="0" max="200" step="5">
+          <input id="fxInst" type="range" min="0" max="200" step="5" data-default="100">
           <p class="muted small">左右から同じように聞こえる(中央にある)音を、周波数ごとに見分けてボーカルとして分けます。低音と高い音は伴奏として扱います。曲によっては、中央にある楽器の一部も一緒に変わります。</p>
         </div>
       </div>
 
       <div class="card">
-        <h2>表示</h2>
-        <label class="switch-row" for="fxViz">
-          <span><b>ビジュアライザー</b><span class="muted small">再生画面に、音に合わせて動くバーを表示します</span></span>
-          <input id="fxViz" type="checkbox" class="switch">
-        </label>
+        <h2>表示<span class="card-badge" data-card-status="viz"></span></h2>
+        <div class="setting">
+          <div class="setting-head"><span>ビジュアライザー</span></div>
+          <div id="fxVizMode" class="segmented segmented-4" role="radiogroup" aria-label="ビジュアライザーのスタイル">
+            <button type="button" data-mode="off" role="radio">オフ</button>
+            <button type="button" data-mode="bars" role="radio">バー</button>
+            <button type="button" data-mode="wave" role="radio">ウェーブ</button>
+            <button type="button" data-mode="orb" role="radio">オーブ</button>
+          </div>
+          <p class="muted small">再生画面で、ジャケットの色や音に合わせて動く演出を表示します。</p>
+        </div>
       </div>
 
       <div class="card">
-        <h2>加工</h2>
-        <!-- ワンタップで速度・音程・残響をまとめて変える -->
+        <h2>加工<span class="card-badge" data-card-status="vibe"></span></h2>
+        <!-- ワンタップで速度・音程・残響・温かみをまとめて変える -->
         <div id="fxVibes" class="chips">
-          <button type="button" class="chip" data-speed="1" data-keep="1" data-reverb="0">ふつう</button>
-          <button type="button" class="chip" data-speed="0.85" data-keep="0" data-reverb="45">Slowed + Reverb</button>
-          <button type="button" class="chip" data-speed="1.25" data-keep="0" data-reverb="0">ナイトコア</button>
+          <button type="button" class="chip" data-speed="1" data-keep="1" data-reverb="0" data-reverb-type="hall" data-warmth="0" data-spatial="off">ふつう</button>
+          <button type="button" class="chip" data-speed="0.85" data-keep="0" data-reverb="45" data-reverb-type="hall" data-warmth="15">Slowed + Reverb</button>
+          <button type="button" class="chip" data-speed="1.25" data-keep="0" data-reverb="0" data-reverb-type="hall" data-warmth="0">ナイトコア</button>
+          <button type="button" class="chip" data-speed="0.90" data-keep="1" data-reverb="20" data-reverb-type="studio" data-warmth="70">Lo-Fi</button>
+          <button type="button" class="chip" data-speed="1" data-keep="1" data-reverb="55" data-reverb-type="cathedral" data-warmth="0" data-spatial="surround">ライブ会場</button>
         </div>
-        <p class="muted small">Slowed + Reverb はゆっくり低く、響きを足して切ない感じに。ナイトコアは速く高くして、明るく疾走感のある感じにします。</p>
+        <p class="muted small">Slowed + Reverb はゆっくり低く響きを足し、Lo-Fi は高音を丸めて温かく、ライブ会場は大聖堂の残響とサラウンドで包み込みます。</p>
+        <div class="setting">
+          <div class="setting-head"><span>残響の空間</span></div>
+          <div id="fxReverbType" class="segmented segmented-4" role="radiogroup" aria-label="残響の空間タイプ">
+            <button type="button" data-mode="studio" role="radio">スタジオ</button>
+            <button type="button" data-mode="hall" role="radio">ホール</button>
+            <button type="button" data-mode="cathedral" role="radio">大聖堂</button>
+            <button type="button" data-mode="plate" role="radio">プレート</button>
+          </div>
+        </div>
         <div class="setting">
           <div class="setting-head">
-            <label for="fxReverb">ホール残響</label>
+            <label for="fxReverb">残響の強さ</label>
             <output id="fxReverbVal" for="fxReverb"></output>
           </div>
-          <input id="fxReverb" type="range" min="0" max="100" step="5">
+          <input id="fxReverb" type="range" min="0" max="100" step="5" data-default="0">
+        </div>
+        <div class="setting">
+          <div class="setting-head">
+            <label for="fxWarmth">アナログの温かみ（Lo-Fi）</label>
+            <output id="fxWarmthVal" for="fxWarmth"></output>
+          </div>
+          <input id="fxWarmth" type="range" min="0" max="100" step="5" data-default="0">
         </div>
         <div class="setting">
           <div class="setting-head">
             <label for="fxSpeed">再生速度</label>
             <output id="fxSpeedVal" for="fxSpeed"></output>
           </div>
-          <input id="fxSpeed" type="range" min="0.5" max="2" step="0.05">
+          <input id="fxSpeed" type="range" min="0.5" max="2" step="0.05" data-default="1">
         </div>
         <label class="switch-row" for="fxKeepPitch">
           <span><b>音程をそのままにする</b><span class="muted small">オフにすると、速くすると高く、遅くすると低くなります</span></span>
@@ -289,6 +334,7 @@
       </div>
     </section>
   </main>
+  </div>
 
   <!-- YouTube 埋め込みプレイヤー置き場(再生中は常に表示) -->
   <div id="ytDock" class="yt-dock hidden">
@@ -345,6 +391,8 @@
 
   <!-- 再生画面 -->
   <div id="nowPlaying" class="sheet" aria-hidden="true">
+    <div id="npAmbient" class="np-ambient" aria-hidden="true"></div>
+    <div class="sheet-grabber" aria-hidden="true"></div>
     <div class="sheet-head">
       <button id="closeNowBtn" class="icon-btn" aria-label="閉じる">
         <svg viewBox="0 0 24 24">
@@ -358,93 +406,104 @@
             <path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z" />
           </svg>
         </button>
-        <button id="queueBtn" class="icon-btn" aria-label="再生キュー">
+        <button id="queueBtn" class="icon-btn toggle" aria-label="再生キュー" aria-pressed="false">
           <svg viewBox="0 0 24 24">
             <path d="M4 6h16M4 12h16M4 18h10" />
           </svg>
         </button>
       </div>
     </div>
-    <div id="artWrap" class="art-wrap"><img id="npArt" class="art-lg" alt=""></div>
-    <canvas id="viz" class="viz hidden" aria-hidden="true"></canvas>
-    <div class="np-row">
-      <div class="np-text">
-        <div id="npTitle" class="title"></div>
-        <div id="npArtist" class="sub"></div>
+    <div class="np-stage">
+      <div class="np-hero">
+        <div id="artWrap" class="art-wrap">
+          <div id="npOrb" class="np-orb" aria-hidden="true"></div>
+          <img id="npArt" class="art-lg" alt="">
+        </div>
+        <div class="np-row">
+          <div class="np-text">
+            <div id="npTitle" class="title"></div>
+            <div id="npArtist" class="sub"></div>
+          </div>
+          <button id="favBtn" class="icon-btn fav-btn" aria-label="お気に入り" aria-pressed="false">
+            <svg viewBox="0 0 24 24">
+              <path d="M12 20.5s-7-4.4-9.2-8.7C1.3 8.6 3.2 5 6.6 5c2.1 0 3.8 1.2 5.4 3.2C13.6 6.2 15.3 5 17.4 5c3.4 0 5.3 3.6 3.8 6.8C19 16.1 12 20.5 12 20.5z" />
+            </svg>
+          </button>
+        </div>
       </div>
-      <button id="favBtn" class="icon-btn fav-btn" aria-label="お気に入り" aria-pressed="false">
-        <svg viewBox="0 0 24 24">
-          <path d="M12 20.5s-7-4.4-9.2-8.7C1.3 8.6 3.2 5 6.6 5c2.1 0 3.8 1.2 5.4 3.2C13.6 6.2 15.3 5 17.4 5c3.4 0 5.3 3.6 3.8 6.8C19 16.1 12 20.5 12 20.5z" />
-        </svg>
-      </button>
-    </div>
-    <div class="seek">
-      <input id="seekBar" type="range" min="0" max="1000" value="0" aria-label="再生位置">
-      <div class="times"><span id="curTime">0:00</span><span id="durTime">0:00</span></div>
-    </div>
-    <div class="controls">
-      <button id="shuffleBtn" class="icon-btn toggle" aria-label="シャッフル">
-        <svg viewBox="0 0 24 24">
-          <path d="M4 7h3l10 10h3M4 17h3l3-3M14 10l3-3h3M18 4l3 3-3 3M18 14l3 3-3 3" />
-        </svg>
-      </button>
-      <button id="prevBtn" class="icon-btn big" aria-label="前の曲">
-        <svg viewBox="0 0 24 24">
-          <path class="fill" d="M18 5l-9 7 9 7zM5 5h2v14H5z" />
-        </svg>
-      </button>
-      <button id="playBtn" class="play-btn" aria-label="再生/一時停止"></button>
-      <button id="nextBtn" class="icon-btn big" aria-label="次の曲">
-        <svg viewBox="0 0 24 24">
-          <path class="fill" d="M6 5l9 7-9 7zM17 5h2v14h-2z" />
-        </svg>
-      </button>
-      <button id="repeatBtn" class="icon-btn toggle" aria-label="リピート">
-        <svg viewBox="0 0 24 24">
-          <path d="M4 11V9a3 3 0 013-3h12l-3-3M20 13v2a3 3 0 01-3 3H5l3 3" />
-        </svg>
-        <span id="repeatOne" class="badge hidden">1</span>
-      </button>
-    </div>
-    <div class="np-volume">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path class="fill" d="M4 9h4l5-4v14l-5-4H4z" />
-      </svg>
-      <input id="npVolume" type="range" min="0" max="100" step="1" aria-label="音量">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path class="fill" d="M4 9h4l5-4v14l-5-4H4z" />
-        <path d="M16 8.5a5 5 0 010 7M18.5 6a8.5 8.5 0 010 12" />
-      </svg>
+      <canvas id="viz" class="viz hidden" aria-hidden="true"></canvas>
+      <div class="np-controls-wrap">
+        <div class="seek">
+          <input id="seekBar" type="range" min="0" max="1000" value="0" aria-label="再生位置">
+          <div class="times"><span id="curTime">0:00</span><span id="durTime">0:00</span></div>
+        </div>
+        <div class="controls">
+          <button id="shuffleBtn" class="icon-btn toggle" aria-label="シャッフル">
+            <svg viewBox="0 0 24 24">
+              <path d="M4 7h3l10 10h3M4 17h3l3-3M14 10l3-3h3M18 4l3 3-3 3M18 14l3 3-3 3" />
+            </svg>
+          </button>
+          <button id="prevBtn" class="icon-btn big" aria-label="前の曲">
+            <svg viewBox="0 0 24 24">
+              <path class="fill" d="M18 5l-9 7 9 7zM5 5h2v14H5z" />
+            </svg>
+          </button>
+          <button id="playBtn" class="play-btn" aria-label="再生/一時停止"></button>
+          <button id="nextBtn" class="icon-btn big" aria-label="次の曲">
+            <svg viewBox="0 0 24 24">
+              <path class="fill" d="M6 5l9 7-9 7zM17 5h2v14h-2z" />
+            </svg>
+          </button>
+          <button id="repeatBtn" class="icon-btn toggle" aria-label="リピート">
+            <svg viewBox="0 0 24 24">
+              <path d="M4 11V9a3 3 0 013-3h12l-3-3M20 13v2a3 3 0 01-3 3H5l3 3" />
+            </svg>
+            <span id="repeatOne" class="badge hidden">1</span>
+          </button>
+        </div>
+        <div class="np-volume">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path class="fill" d="M4 9h4l5-4v14l-5-4H4z" />
+          </svg>
+          <input id="npVolume" type="range" min="0" max="100" step="1" aria-label="音量">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path class="fill" d="M4 9h4l5-4v14l-5-4H4z" />
+            <path d="M16 8.5a5 5 0 010 7M18.5 6a8.5 8.5 0 010 12" />
+          </svg>
+        </div>
+      </div>
     </div>
     <div id="queuePanel" class="queue hidden">
-      <h3>次に再生</h3>
+      <div class="queue-head">
+        <h3>次に再生</h3>
+        <span id="queueCount" class="muted small"></span>
+      </div>
       <ul id="queueList" class="track-list compact"></ul>
     </div>
   </div>
 
   <!-- アクションシート -->
-  <div id="actionSheet" class="action-sheet hidden">
-    <div class="action-backdrop"></div>
+  <dialog id="actionSheet" class="modal-sheet" closedby="any" aria-labelledby="actionTitle">
     <div class="action-panel">
-      <div id="actionTitle" class="action-title"></div>
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <h2 id="actionTitle" class="action-title"></h2>
       <div id="actionItems"></div>
-      <button class="action-item cancel" data-cancel>キャンセル</button>
+      <button type="button" class="action-item cancel" data-cancel>キャンセル</button>
     </div>
-  </div>
+  </dialog>
 
-  <div id="dialog" class="action-sheet hidden">
-    <div class="action-backdrop"></div>
-    <form id="dialogForm" class="dialog-panel">
-      <div id="dialogTitle" class="dialog-title"></div>
+  <dialog id="dialog" class="modal-dialog" closedby="any" aria-labelledby="dialogTitle">
+    <form id="dialogForm" class="dialog-panel" method="dialog">
+      <h2 id="dialogTitle" class="dialog-title"></h2>
       <div id="dialogFields" class="dialog-fields"></div>
       <div class="dialog-buttons">
         <button id="dialogCancel" type="button" class="pill">キャンセル</button>
         <button id="dialogOk" type="submit" class="pill primary">OK</button>
       </div>
     </form>
-  </div>
+  </dialog>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script type="module" src="js/app.js"></script>
 </body>

@@ -4,6 +4,8 @@ import { readTags } from './tags.js';
 import * as fx from './fx.js';
 import * as sync from './sync.js';
 import { YT_API_ENDPOINT } from './config.js';
+import { createSpring, project, rubberband, VelocityTracker, haptic } from './spring.js';
+import { extractArtworkTheme, clampForDarkBackdrop, DEFAULT_ACCENT } from './theme.js';
 
 const $ = (s) => document.querySelector(s);
 
@@ -253,6 +255,59 @@ function withArt(t) {
   return t;
 }
 
+let supportsDisplayTransition;
+function canTransitionDisplay() {
+  if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
+  if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) return false;
+  const probe = document.createElement('div');
+  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = 'none';
+  supportsDisplayTransition = getComputedStyle(probe).display === 'block';
+  probe.remove();
+  return supportsDisplayTransition;
+}
+
+const supportsTopLayerExit = () => window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay();
+
+async function closeTopLayer(el) {
+  if (!el?.open) return;
+  if (!supportsTopLayerExit()) {
+    el.setAttribute('data-closing', '');
+    const anims = el.getAnimations({ subtree: true });
+    if (anims.length > 0) {
+      await Promise.race([
+        Promise.allSettled(anims.map((a) => a.finished)),
+        new Promise((r) => setTimeout(r, 450)),
+      ]);
+    }
+    if (!el.hasAttribute('data-closing')) return;
+    el.removeAttribute('data-closing');
+  }
+  el.close();
+}
+
+function setupModalFallbacks(el) {
+  el.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    closeTopLayer(el);
+  });
+  el.addEventListener('close', () => {
+    el.removeAttribute('data-closing');
+    el.returnValue = '';
+  });
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = (e) => {
+      const r = el.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    el.addEventListener('pointerdown', (e) => { pressedOutside = outside(e); });
+    el.addEventListener('pointerup', (e) => { if (pressedOutside && outside(e)) closeTopLayer(el); });
+  }
+}
+
 function actionSheet(title, items) {
   const sheet = $('#actionSheet');
   $('#actionTitle').textContent = title;
@@ -272,15 +327,15 @@ function actionSheet(title, items) {
       return;
     }
     const b = document.createElement('button');
+    b.type = 'button';
     b.className = 'action-item' + (it.danger ? ' danger' : '') + (it.on ? ' on' : '');
     b.textContent = it.label;
-    b.onclick = () => { close(); it.run(); };
+    b.onclick = () => { closeTopLayer(sheet); it.run(); };
     box.appendChild(b);
   });
-  const close = () => hideAnimated(sheet);
-  sheet.querySelector('.action-backdrop').onclick = close;
-  sheet.querySelector('[data-cancel]').onclick = close;
-  showEl(sheet);
+  sheet.querySelector('[data-cancel]').onclick = () => closeTopLayer(sheet);
+  sheet.removeAttribute('data-closing');
+  if (!sheet.open) sheet.showModal();
 }
 
 // ブラウザ標準の prompt/confirm の代わりに使う画面内ダイアログ
@@ -304,12 +359,26 @@ function dialog({ title, fields = [], ok = 'OK', danger = false }) {
     const okBtn = $('#dialogOk');
     okBtn.textContent = ok;
     okBtn.classList.toggle('danger', danger);
-    const finish = (v) => { hideAnimated(box); resolve(v); };
-    okBtn.onclick = () => finish(inputs.map((x) => x.value));
-    $('#dialogCancel').onclick = () => finish(null);
-    box.querySelector('.action-backdrop').onclick = () => finish(null);
+    let settled = false;
+    const settle = (v) => {
+      if (settled) return;
+      settled = true;
+      resolve(v);
+    };
+    const onClose = () => {
+      box.removeEventListener('close', onClose);
+      settle(null);
+    };
+    box.addEventListener('close', onClose);
+    okBtn.onclick = (e) => {
+      e.preventDefault();
+      settle(inputs.map((x) => x.value));
+      closeTopLayer(box);
+    };
+    $('#dialogCancel').onclick = () => { settle(null); closeTopLayer(box); };
     $('#dialogForm').onsubmit = (e) => { e.preventDefault(); okBtn.click(); };
-    showEl(box);
+    box.removeAttribute('data-closing');
+    if (!box.open) box.showModal();
     inputs[0]?.focus();
     inputs[0]?.select();
   });
@@ -349,7 +418,7 @@ function trackRow(t, { index, onTap, menu = true, handle = false, onRemove = nul
   li.innerHTML = `
     <img class="art-sm" src="${esc(t.artUrl || ICON_NOTE)}" alt="" loading="lazy">
     <div class="meta">
-      <div class="title">${esc(t.title)}</div>
+      <div class="title"><span class="eq-bars" aria-hidden="true"><span></span><span></span><span></span></span>${esc(t.title)}</div>
       <div class="sub">${marks}${esc([t.artist, t.duration ? fmt(t.duration) : ''].filter(Boolean).join(' ・ '))}</div>
     </div>
     ${onRemove ? `<button class="icon-btn row-remove" aria-label="キューから外す">${SVG_REMOVE}</button>` : ''}
@@ -420,6 +489,7 @@ function renderLibrary() {
     b.setAttribute('aria-selected', on);
   });
   $('#libMode').classList.toggle('hidden', !tracks.length);
+  syncSegmented($('#libMode'));
   $('#libraryEmpty').classList.toggle('hidden', tracks.length > 0);
   const q = searchQuery();
   let count = 0;
@@ -559,6 +629,7 @@ function renderQueue() {
   const list = $('#queueList');
   list.innerHTML = '';
   const upcoming = queue.slice(index + 1);
+  $('#queueCount').textContent = upcoming.length ? `${upcoming.length}曲` : '';
   upcoming.forEach((t, i) => {
     const at = index + 1 + i;
     list.appendChild(trackRow(t, {
@@ -577,6 +648,34 @@ function renderQueue() {
   if (!list.children.length) list.innerHTML = '<li class="empty small">次の曲はありません</li>';
 }
 
+let currentArtTheme = clampForDarkBackdrop(DEFAULT_ACCENT);
+
+function applyThemeTokens(theme) {
+  currentArtTheme = theme;
+  const root = document.documentElement.style;
+  root.setProperty('--art-bg', theme.bg);
+  root.setProperty('--art-bg-deep', theme.bgDeep);
+  root.setProperty('--art-accent', theme.accent);
+  root.setProperty('--art-rgb', theme.rgb);
+  updateThemeColorMeta();
+}
+
+function updateThemeColorMeta() {
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (!meta) return;
+  meta.content = $('#nowPlaying')?.classList.contains('open') ? currentArtTheme.bg : '#0f0f12';
+}
+
+function updateArtTheme() {
+  const t = player.current();
+  if (!t || t.type === 'youtube') {
+    applyThemeTokens(clampForDarkBackdrop(DEFAULT_ACCENT));
+    return;
+  }
+  const seed = `${t.title || ''} ${t.artist || ''}`.trim();
+  applyThemeTokens(extractArtworkTheme($('#npArt'), seed));
+}
+
 let shownTrackId = null;
 let trackSwiping = false; // スワイプで曲を切り替えている最中
 
@@ -585,17 +684,20 @@ function renderNow() {
   $('#miniPlayer').classList.toggle('hidden', !t);
   document.body.classList.toggle('has-mini', !!t);
   document.querySelectorAll('.track').forEach((el) => el.classList.remove('playing'));
-  if (!t) return;
+  if (!t) { applyThemeTokens(clampForDarkBackdrop(DEFAULT_ACCENT)); return; }
+  document.querySelectorAll(`.track[data-id="${CSS.escape(t.id)}"]`).forEach((el) => el.classList.add('playing'));
   setMarquee($('#miniTitle'), t.title);
   $('#miniArtist').textContent = t.artist || '';
   $('#miniArt').src = t.artUrl || ICON_NOTE;
   setMarquee($('#npTitle'), t.title);
   $('#npArtist').textContent = t.artist || '';
-  $('#npArt').src = t.artUrl || ICON_NOTE;
+  const npArt = $('#npArt');
+  npArt.src = t.artUrl || ICON_NOTE;
+  if (npArt.complete) updateArtTheme();
   if (shownTrackId && shownTrackId !== t.id) {
     if (!trackSwiping) {
       popIn($('#miniArt'));
-      if ($('#nowPlaying').classList.contains('open')) popIn($('#npArt'));
+      if ($('#nowPlaying').classList.contains('open')) popIn(npArt);
     }
   }
   shownTrackId = t.id;
@@ -604,7 +706,7 @@ function renderNow() {
   $('#favBtn').setAttribute('aria-pressed', fav);
   $('#favBtn').setAttribute('aria-label', fav ? 'お気に入りから外す' : 'お気に入りに追加');
   $('#artWrap').classList.toggle('video', t.type === 'youtube');
-  $('#npArt').classList.toggle('hidden', t.type === 'youtube');
+  npArt.classList.toggle('hidden', t.type === 'youtube');
   placeYtDock();
 }
 
@@ -618,6 +720,7 @@ function renderControls() {
     b.innerHTML = playing ? ICON_PAUSE : ICON_PLAY;
     if (playing) glowPulse(b);
   });
+  document.body.classList.toggle('is-playing', playing);
   $('#nowPlaying').classList.toggle('paused', !playing);
   $('#shuffleBtn').classList.toggle('on', shuffle);
   $('#repeatBtn').classList.toggle('on', repeat !== 'off');
@@ -650,7 +753,13 @@ function show(v, { swiped = false } = {}) {
   $('#backBtn').classList.toggle('hidden', v !== 'playlist');
   if (TITLES[v]) $('#viewTitle').textContent = TITLES[v];
   window.scrollTo(0, 0);
-  if (swiped) { renderNow(); if (v === 'playlists') countUp($('#monthSummary')); return; }
+  if (swiped) {
+    renderNow();
+    if (v === 'library') syncSegmented($('#libMode'));
+    if (v === 'sound') renderSound();
+    if (v === 'playlists') countUp($('#monthSummary'));
+    return;
+  }
   if (v === 'add') { updateStorageInfo(); renderSync(); }
   if (v === 'sound') renderSound();
   rerender();
@@ -1162,26 +1271,265 @@ function placeYtDock() {
   }
 }
 
+// ---------- カスタム触覚スライダー・セグメント制御 ----------
+function syncSlider(input) {
+  const wrap = input?.closest('.slider-wrap');
+  if (!wrap) return;
+  const min = Number(input.min || 0);
+  const max = Number(input.max || 100);
+  const val = Number(input.value || 0);
+  const pct = max > min ? (val - min) / (max - min) : 0;
+  wrap.style.setProperty('--pct', Math.max(0, Math.min(1, pct)).toFixed(4));
+  if (wrap.classList.contains('bipolar')) {
+    const half = Math.max(Math.abs(min), Math.abs(max)) || 1;
+    wrap.style.setProperty('--bi', Math.max(-1, Math.min(1, val / half)).toFixed(4));
+  }
+}
+
+function enhanceSlider(input) {
+  if (!input || input.closest('.slider-wrap')) return;
+  const wrap = document.createElement('div');
+  const min = Number(input.min || 0);
+  wrap.className = 'slider-wrap' + (min < 0 ? ' bipolar' : '');
+  input.parentNode.insertBefore(wrap, input);
+  wrap.appendChild(input);
+
+  const track = document.createElement('div');
+  track.className = 'slider-track';
+  track.innerHTML = '<div class="slider-fill"></div><div class="slider-detent"></div>';
+  const thumb = document.createElement('div');
+  thumb.className = 'slider-thumb';
+  wrap.append(track, thumb);
+
+  let prevVal = Number(input.value);
+  let lastTapAt = 0;
+  let moved = false;
+
+  const end = () => wrap.classList.remove('is-active');
+  input.addEventListener('pointerdown', () => {
+    wrap.classList.add('is-active');
+    prevVal = Number(input.value);
+    moved = false;
+  });
+  input.addEventListener('pointermove', () => { moved = true; });
+  input.addEventListener('pointerup', () => {
+    end();
+    if (moved) return;
+    const now = performance.now();
+    const def = input.dataset.default;
+    if (def !== undefined && now - lastTapAt < 320) {
+      input.value = def;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      haptic(8);
+      lastTapAt = 0;
+      return;
+    }
+    lastTapAt = now;
+  });
+  input.addEventListener('pointercancel', end);
+  input.addEventListener('blur', end);
+
+  input.addEventListener('dblclick', () => {
+    const def = input.dataset.default;
+    if (def === undefined) return;
+    input.value = def;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    haptic(8);
+  });
+
+  input.addEventListener('input', () => {
+    syncSlider(input);
+    const val = Number(input.value);
+    const max = Number(input.max || 100);
+    const hitCenter = min < 0 && val === 0 && prevVal !== 0;
+    const hitUnit = input.id === 'fxSpeed' && val === 1 && prevVal !== 1;
+    const hitEdge = (val === min || val === max) && prevVal !== val;
+    if (hitCenter || hitUnit || hitEdge) haptic(6);
+    prevVal = val;
+  });
+
+  syncSlider(input);
+}
+
+function enhanceSliders(root = document) {
+  root.querySelectorAll('input[type="range"]').forEach(enhanceSlider);
+}
+
+function syncSegmented(container) {
+  if (!container) return;
+  let thumb = container.querySelector('.seg-thumb');
+  if (!thumb) {
+    thumb = document.createElement('span');
+    thumb.className = 'seg-thumb';
+    thumb.setAttribute('aria-hidden', 'true');
+    container.prepend(thumb);
+    container.classList.add('has-thumb');
+  }
+  const active = container.querySelector('button.on');
+  if (!active || !active.offsetWidth) {
+    requestAnimationFrame(() => {
+      const a = container.querySelector('button.on');
+      if (!a || !a.offsetWidth) { thumb.style.opacity = '0'; return; }
+      thumb.style.opacity = '1';
+      thumb.style.width = `${a.offsetWidth}px`;
+      thumb.style.transform = `translateX(${a.offsetLeft}px)`;
+    });
+    return;
+  }
+  thumb.style.opacity = '1';
+  thumb.style.width = `${active.offsetWidth}px`;
+  thumb.style.transform = `translateX(${active.offsetLeft}px)`;
+}
+
 // ---------- サウンド設定 ----------
+function drawEqCurve(eqGains) {
+  const canvas = $('#eqCurve');
+  if (!canvas || !canvas.clientWidth) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const g = canvas.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+
+  const midY = h * 0.5;
+  const spanY = h * 0.42;
+  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#ff5a5f';
+
+  // 0dB 基準線とガイド線
+  g.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+  g.lineWidth = 1;
+  [0.25, 0.5, 0.75].forEach((ratio) => {
+    const y = Math.round(h * ratio) + 0.5;
+    g.beginPath();
+    if (ratio === 0.5) g.setLineDash([4, 4]);
+    else g.setLineDash([]);
+    g.moveTo(0, y);
+    g.lineTo(w, y);
+    g.stroke();
+  });
+  g.setLineDash([]);
+
+  const fMin = 40;
+  const fMax = 16000;
+  const samples = 56;
+  const pts = [];
+  for (let i = 0; i <= samples; i++) {
+    const t = i / samples;
+    const freq = fMin * Math.pow(fMax / fMin, t);
+    const db = fx.eqResponseAt(eqGains, freq);
+    const clampedDb = Math.max(-fx.EQ_RANGE - 2, Math.min(fx.EQ_RANGE + 2, db));
+    const x = t * w;
+    const y = midY - (clampedDb / (fx.EQ_RANGE + 2)) * spanY;
+    pts.push([x, y]);
+  }
+
+  // 塗りつぶしグラデーション
+  const grad = g.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, `color-mix(in oklab, ${accent} 34%, transparent)`);
+  grad.addColorStop(0.5, `color-mix(in oklab, ${accent} 10%, transparent)`);
+  grad.addColorStop(1, `color-mix(in oklab, ${accent} 30%, transparent)`);
+  g.beginPath();
+  g.moveTo(0, midY);
+  pts.forEach(([x, y]) => g.lineTo(x, y));
+  g.lineTo(w, midY);
+  g.closePath();
+  g.fillStyle = grad;
+  g.fill();
+
+  // 曲線ストローク
+  g.beginPath();
+  pts.forEach(([x, y], i) => (i === 0 ? g.moveTo(x, y) : g.lineTo(x, y)));
+  g.strokeStyle = accent;
+  g.lineWidth = 2.2;
+  g.lineJoin = 'round';
+  g.stroke();
+}
+
+function updateCardStatuses(s) {
+  const setBadge = (key, text, active) => {
+    const el = document.querySelector(`[data-card-status="${key}"]`);
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('on', !!active);
+  };
+  const balText = s.balance === 0 ? '' : (s.balance > 0 ? `R${s.balance}` : `L${-s.balance}`);
+  const volParts = [s.mono ? 'モノラル' : '', balText].filter(Boolean);
+  setBadge('volume', volParts.join(' ・ '), volParts.length > 0);
+
+  const transParts = [s.crossfade ? `${s.crossfade}秒` : '', s.trimSilence ? '無音カット' : ''].filter(Boolean);
+  setBadge('transition', transParts.join(' ・ '), transParts.length > 0);
+
+  const eqLabel = s.preset !== 'flat' ? (s.preset === 'custom' ? 'カスタム' : fx.PRESETS[s.preset]?.name) : '';
+  const qParts = [eqLabel, s.bassBoost ? `ベース ${s.bassBoost}%` : '', s.night ? 'ナイト' : '', s.normalize ? '自動音量' : ''].filter(Boolean);
+  setBadge('quality', qParts.slice(0, 2).join(' ・ '), qParts.length > 0);
+
+  const spText = s.spatial === '8d' ? '8D' : s.spatial === 'surround' ? 'サラウンド' : (s.width ? `拡張 ${s.width}%` : '');
+  setBadge('spatial', spText, !!spText);
+
+  const vocText = s.vocal !== 100 || s.inst !== 100 ? `${s.vocal}% / ${s.inst}%` : '';
+  setBadge('vocal', vocText, !!vocText);
+
+  const vizText = { off: '', bars: 'バー', wave: 'ウェーブ', orb: 'オーブ' }[s.vizMode] || '';
+  setBadge('viz', vizText, !!vizText);
+
+  const activeVibe = [...document.querySelectorAll('#fxVibes .chip')].find((b) =>
+    Number(b.dataset.speed) === Number(s.speed) &&
+    (b.dataset.keep === '1') === (s.keepPitch !== false) &&
+    Number(b.dataset.reverb) === s.reverb &&
+    (!b.dataset.reverbType || b.dataset.reverbType === s.reverbType) &&
+    Number(b.dataset.warmth || 0) === (s.warmth || 0) &&
+    (!b.dataset.spatial || b.dataset.spatial === s.spatial)
+  );
+  const vibeText = activeVibe && activeVibe.dataset.speed !== '1' || (activeVibe && (s.reverb > 0 || s.warmth > 0))
+    ? activeVibe.textContent
+    : [s.reverb ? `${fx.REVERB_TYPES[s.reverbType]?.name || 'ホール'} ${s.reverb}%` : '', s.warmth ? `温かみ ${s.warmth}%` : '', s.speed !== 1 ? `${Number(s.speed).toFixed(2)}倍` : ''].filter(Boolean).join(' ・ ');
+  setBadge('vibe', vibeText, !!vibeText);
+}
+
 function renderSound() {
   const s = fx.settings;
   $('#fxVolume').value = s.volume;
   $('#fxVolumeVal').textContent = `${s.volume}%`;
   $('#npVolume').value = s.volume;
+  $('#fxBalance').value = s.balance;
+  $('#fxBalanceVal').textContent = s.balance === 0 ? '中央' : (s.balance > 0 ? `右 +${s.balance}%` : `左 +${-s.balance}%`);
+  $('#fxMono').checked = !!s.mono;
   $('#fxCrossfade').value = s.crossfade;
   $('#fxCrossfadeVal').textContent = s.crossfade ? `${s.crossfade}秒` : 'オフ';
   $('#fxTrim').checked = s.trimSilence;
   $('#fxNormalize').checked = s.normalize;
   $('#fxNight').checked = s.night;
+  $('#fxBassBoost').value = s.bassBoost;
+  $('#fxBassBoostVal').textContent = s.bassBoost ? `${s.bassBoost}%` : 'オフ';
   $('#fxReverb').value = s.reverb;
   $('#fxReverbVal').textContent = s.reverb ? `${s.reverb}%` : 'オフ';
+  $('#fxWarmth').value = s.warmth;
+  $('#fxWarmthVal').textContent = s.warmth ? `${s.warmth}%` : 'オフ';
   $('#fxSpeed').value = s.speed;
   $('#fxSpeedVal').textContent = `${Number(s.speed).toFixed(2)}倍`;
   $('#fxKeepPitch').checked = s.keepPitch !== false;
   document.querySelectorAll('#fxVibes .chip').forEach((b) => {
-    b.classList.toggle('on', Number(b.dataset.speed) === Number(s.speed) &&
-      (b.dataset.keep === '1') === (s.keepPitch !== false) && Number(b.dataset.reverb) === s.reverb);
+    const match = Number(b.dataset.speed) === Number(s.speed) &&
+      (b.dataset.keep === '1') === (s.keepPitch !== false) &&
+      Number(b.dataset.reverb) === s.reverb &&
+      (!b.dataset.reverbType || b.dataset.reverbType === s.reverbType) &&
+      Number(b.dataset.warmth || 0) === (s.warmth || 0) &&
+      (!b.dataset.spatial || b.dataset.spatial === s.spatial);
+    b.classList.toggle('on', match);
   });
+  document.querySelectorAll('#fxReverbType button').forEach((b) => {
+    const on = b.dataset.mode === s.reverbType;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-checked', on);
+  });
+  syncSegmented($('#fxReverbType'));
   $('#fxWidth').value = s.width;
   $('#fxWidthVal').textContent = s.width ? `${s.width}%` : 'オフ';
   $('#fxRotation').value = s.rotation;
@@ -1195,6 +1543,7 @@ function renderSound() {
     b.classList.toggle('on', on);
     b.setAttribute('aria-checked', on);
   });
+  syncSegmented($('#fxSpatial'));
   $('#fxSpatialHelp').textContent = {
     off: '立体音響を使いません。',
     '8d': '音が頭のまわりを回るように聞こえます。後ろを通るときは、後ろから聞こえるように再現します。',
@@ -1207,7 +1556,12 @@ function renderSound() {
   document.querySelectorAll('#fxVocalPresets .chip').forEach((b) => {
     b.classList.toggle('on', Number(b.dataset.vocal) === s.vocal && Number(b.dataset.inst) === s.inst);
   });
-  $('#fxViz').checked = s.visualizer;
+  document.querySelectorAll('#fxVizMode button').forEach((b) => {
+    const on = b.dataset.mode === s.vizMode;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-checked', on);
+  });
+  syncSegmented($('#fxVizMode'));
 
   const chips = $('#fxPresets');
   chips.innerHTML = '';
@@ -1232,9 +1586,11 @@ function renderSound() {
     fx.BANDS.forEach((band, i) => {
       const row = document.createElement('div');
       row.className = 'eq-row';
-      row.innerHTML = `<span>${band.label}</span><input id="fxEq${i}" type="range" min="${-fx.EQ_RANGE}" max="${fx.EQ_RANGE}" step="1" aria-label="${band.label}"><span id="fxEqVal${i}"></span>`;
+      row.innerHTML = `<span>${band.label}</span><input id="fxEq${i}" type="range" min="${-fx.EQ_RANGE}" max="${fx.EQ_RANGE}" step="1" data-default="0" aria-label="${band.label}"><span id="fxEqVal${i}"></span>`;
       eq.appendChild(row);
-      row.querySelector('input').addEventListener('input', (e) => {
+      const input = row.querySelector('input');
+      enhanceSlider(input);
+      input.addEventListener('input', (e) => {
         const g = fx.settings.eq.slice();
         g[i] = Number(e.target.value);
         fx.update({ eq: g, preset: 'custom' });
@@ -1243,9 +1599,14 @@ function renderSound() {
     });
   }
   s.eq.forEach((g, i) => {
-    $(`#fxEq${i}`).value = g;
+    const input = $(`#fxEq${i}`);
+    input.value = g;
+    syncSlider(input);
     $(`#fxEqVal${i}`).textContent = `${g > 0 ? '+' : ''}${g}dB`;
   });
+  document.querySelectorAll('#view-sound input[type="range"], #npVolume').forEach(syncSlider);
+  drawEqCurve(s.eq);
+  updateCardStatuses(s);
 }
 
 function bindSound() {
@@ -1257,18 +1618,39 @@ function bindSound() {
   });
   num('#fxVolume', 'volume');
   num('#npVolume', 'volume');
+  num('#fxBalance', 'balance');
+  flag('#fxMono', 'mono');
   num('#fxCrossfade', 'crossfade');
+  num('#fxBassBoost', 'bassBoost');
   num('#fxReverb', 'reverb');
+  num('#fxWarmth', 'warmth');
   num('#fxSpeed', 'speed');
   flag('#fxTrim', 'trimSilence');
   flag('#fxNormalize', 'normalize');
   flag('#fxNight', 'night');
-  flag('#fxViz', 'visualizer');
   flag('#fxKeepPitch', 'keepPitch');
   document.querySelectorAll('#fxVibes .chip').forEach((b) => {
     b.onclick = () => {
-      if (b.dataset.speed !== '1') spark(b);
-      fx.update({ speed: Number(b.dataset.speed), keepPitch: b.dataset.keep === '1', reverb: Number(b.dataset.reverb) });
+      if (b.dataset.speed !== '1' || Number(b.dataset.reverb) > 0 || Number(b.dataset.warmth) > 0) spark(b);
+      const patch = {
+        speed: Number(b.dataset.speed),
+        keepPitch: b.dataset.keep === '1',
+        reverb: Number(b.dataset.reverb),
+        warmth: Number(b.dataset.warmth || 0),
+      };
+      if (b.dataset.reverbType) patch.reverbType = b.dataset.reverbType;
+      if (b.dataset.spatial) patch.spatial = b.dataset.spatial;
+      fx.update(patch);
+      renderSound();
+    };
+  });
+  document.querySelectorAll('#fxReverbType button').forEach((b) => {
+    b.onclick = () => { fx.update({ reverbType: b.dataset.mode }); renderSound(); };
+  });
+  document.querySelectorAll('#fxVizMode button').forEach((b) => {
+    b.onclick = () => {
+      if (b.dataset.mode !== 'off') spark(b);
+      fx.update({ vizMode: b.dataset.mode });
       renderSound();
     };
   });
@@ -1289,52 +1671,136 @@ function bindSound() {
 // ---------- ビジュアライザー ----------
 let vizRaf = 0;
 let vizData = null;
+let waveData = null;
 const VIZ_BARS = 40;
+const vizSmooth = new Float32Array(VIZ_BARS);
+const vizPeaks = new Float32Array(VIZ_BARS);
+let orbLevel = 0;
 
 function vizActive() {
-  return fx.settings.visualizer && fx.hasGraph() && player.current()?.type === 'file' &&
-    $('#nowPlaying').classList.contains('open');
+  return fx.settings.vizMode !== 'off' && fx.hasGraph() && player.current()?.type === 'file' &&
+    $('#nowPlaying').classList.contains('open') && !$('#nowPlaying').classList.contains('queue-mode');
 }
 
 function drawViz() {
   vizRaf = 0;
   const canvas = $('#viz');
+  const orb = $('#npOrb');
+  const mode = fx.settings.vizMode;
   const on = vizActive();
-  canvas.classList.toggle('hidden', !on);
-  if (!on) return;
-  const n = fx.spectrumSize();
-  if (!vizData || vizData.length !== n) vizData = new Uint8Array(n);
-  fx.readSpectrum(vizData);
+  const useCanvas = on && (mode === 'bars' || mode === 'wave');
+  canvas.classList.toggle('hidden', !useCanvas);
 
+  if (!on) {
+    if (orb) { orb.style.opacity = '0'; orb.style.transform = 'scale(1)'; }
+    return;
+  }
+
+  if (mode === 'orb') {
+    const n = fx.spectrumSize();
+    if (!vizData || vizData.length !== n) vizData = new Uint8Array(n);
+    fx.readSpectrum(vizData);
+    let energy = 0;
+    const bins = Math.min(20, n);
+    for (let i = 2; i < bins; i++) energy += vizData[i];
+    const target = REDUCED ? 0.25 : Math.min(1, (energy / Math.max(1, bins - 2)) / 185);
+    orbLevel += (target - orbLevel) * 0.12;
+    if (orb) {
+      orb.style.opacity = (0.24 + orbLevel * 0.34).toFixed(3);
+      orb.style.transform = `scale(${(1 + orbLevel * 0.14).toFixed(3)})`;
+    }
+    vizRaf = requestAnimationFrame(drawViz);
+    return;
+  }
+
+  if (orb) { orb.style.opacity = '0'; orb.style.transform = 'scale(1)'; }
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
-  if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+  if (!w || !h) { vizRaf = requestAnimationFrame(drawViz); return; }
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
   const g = canvas.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
-  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#ff5a5f';
+  const accent = currentArtTheme.accent || '#ff5a5f';
+
+  if (mode === 'wave') {
+    const n = fx.spectrumSize() * 2;
+    if (!waveData || waveData.length !== n) waveData = new Uint8Array(n);
+    fx.readWaveform(waveData);
+    const step = Math.max(1, Math.floor(n / 96));
+    g.beginPath();
+    let idx = 0;
+    const pts = [];
+    for (let i = 0; i < n; i += step) {
+      const x = (i / (n - 1)) * w;
+      const y = ((waveData[i] - 128) / 128) * (h * 0.42) + h * 0.5;
+      pts.push([x, y]);
+      idx++;
+    }
+    if (pts.length > 1) {
+      g.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length - 1; i++) {
+        const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
+        const my = (pts[i][1] + pts[i + 1][1]) * 0.5;
+        g.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
+      }
+      const last = pts[pts.length - 1];
+      g.lineTo(last[0], last[1]);
+      const grad = g.createLinearGradient(0, 0, w, 0);
+      grad.addColorStop(0, `rgba(${currentArtTheme.rgb}, 0.5)`);
+      grad.addColorStop(0.5, accent);
+      grad.addColorStop(1, `rgba(${currentArtTheme.rgb}, 0.5)`);
+      g.strokeStyle = grad;
+      g.lineWidth = 2.4;
+      g.lineCap = 'round';
+      g.stroke();
+    }
+    vizRaf = requestAnimationFrame(drawViz);
+    return;
+  }
+
+  // バーモード（減衰スムージング + 重力付きピークドット）
+  const n = fx.spectrumSize();
+  if (!vizData || vizData.length !== n) vizData = new Uint8Array(n);
+  fx.readSpectrum(vizData);
   const gap = 3;
   const bw = (w - gap * (VIZ_BARS - 1)) / VIZ_BARS;
-  // 低音から高音まで、耳の感じ方に近い対数の間隔でバーに割り当てる
   const lo = 2;
   const hi = Math.min(n - 1, Math.floor(n * 0.7));
+  const barGrad = g.createLinearGradient(0, h, 0, 0);
+  barGrad.addColorStop(0, `rgba(${currentArtTheme.rgb}, 0.35)`);
+  barGrad.addColorStop(1, accent);
+
   for (let i = 0; i < VIZ_BARS; i++) {
     const a = Math.floor(lo * Math.pow(hi / lo, i / VIZ_BARS));
     const b = Math.max(a + 1, Math.floor(lo * Math.pow(hi / lo, (i + 1) / VIZ_BARS)));
     let m = 0;
     for (let k = a; k < b; k++) m = Math.max(m, vizData[k]);
-    const v = Math.pow(m / 255, 1.6);
-    const bh = Math.max(2, v * h);
-    g.globalAlpha = 0.35 + 0.65 * v;
-    g.fillStyle = accent;
-    g.beginPath();
+    const raw = Math.pow(m / 255, 1.55);
+    const v = Math.max(raw, vizSmooth[i] * 0.8);
+    vizSmooth[i] = v;
+    vizPeaks[i] = Math.max(v, vizPeaks[i] - 0.012);
+
+    const bh = Math.max(2, v * (h - 6));
     const x = i * (bw + gap);
+    g.fillStyle = barGrad;
+    g.beginPath();
     if (g.roundRect) g.roundRect(x, h - bh, bw, bh, Math.min(3, bw / 2));
     else g.rect(x, h - bh, bw, bh);
     g.fill();
+
+    if (vizPeaks[i] > 0.04) {
+      const py = Math.max(1, h - vizPeaks[i] * (h - 6) - 3);
+      g.fillStyle = '#f5f5f7';
+      g.globalAlpha = 0.7;
+      g.fillRect(x, py, bw, 2);
+      g.globalAlpha = 1;
+    }
   }
-  g.globalAlpha = 1;
   vizRaf = requestAnimationFrame(drawViz);
 }
 
@@ -1403,51 +1869,141 @@ function bindSync() {
   setInterval(() => { if (view === 'add') renderSync(); }, 30000);
 }
 
-// ---------- 再生画面 ----------
+// ---------- 再生画面（物理バネ & キューモーフィング） ----------
+const sheetH = () => window.innerHeight || 800;
+
+function applySheetPosition(y) {
+  const np = $('#nowPlaying');
+  if (!np) return;
+  const H = sheetH();
+  const clamped = Math.max(-48, Math.min(H, y));
+  const active = clamped < H - 0.5;
+  np.classList.toggle('sheet-active', active);
+  np.style.transform = Math.abs(clamped) < 0.1 ? 'translate3d(0, 0, 0)' : `translate3d(0, ${clamped.toFixed(2)}px, 0)`;
+
+  const p = Math.max(0, Math.min(1, 1 - clamped / H));
+  const shell = $('#appShell');
+  if (!shell) return;
+  if (p <= 0.001) {
+    shell.style.transform = '';
+    shell.style.borderRadius = '';
+    shell.style.filter = '';
+    shell.style.willChange = '';
+  } else {
+    shell.style.willChange = 'transform, filter';
+    shell.style.transform = `scale(${(1 - 0.045 * p).toFixed(4)})`;
+    shell.style.borderRadius = `${(18 * p).toFixed(1)}px`;
+    shell.style.filter = `brightness(${(1 - 0.32 * p).toFixed(3)})`;
+  }
+}
+
+const sheetSpring = createSpring({
+  value: typeof window !== 'undefined' ? (window.innerHeight || 800) : 800,
+  damping: 1.0,
+  response: 0.34,
+  precision: 0.3,
+  onUpdate: applySheetPosition,
+});
+
+function setQueueMode(on, { animate = true } = {}) {
+  const np = $('#nowPlaying');
+  const was = np.classList.contains('queue-mode');
+  if (was === on) return;
+
+  const els = [$('#artWrap'), np.querySelector('.np-row')].filter(Boolean);
+  const before = animate && !REDUCED ? els.map((el) => el.getBoundingClientRect()) : null;
+
+  np.classList.toggle('queue-mode', on);
+  $('#queuePanel').classList.toggle('hidden', !on);
+  $('#queueBtn').classList.toggle('on', on);
+  $('#queueBtn').setAttribute('aria-pressed', String(on));
+  if (on) renderQueue();
+  else startViz();
+
+  if (before) {
+    els.forEach((el, i) => {
+      const a = before[i];
+      const b = el.getBoundingClientRect();
+      if (!a.width || !b.width) return;
+      const dx = a.left - b.left;
+      const dy = a.top - b.top;
+      const sx = a.width / b.width;
+      const sy = a.height / b.height;
+      el.animate([
+        { transformOrigin: 'top left', transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` },
+        { transformOrigin: 'top left', transform: 'none' },
+      ], { duration: 340, easing: EASE_OUT });
+    });
+  }
+  refreshMarquees();
+  placeYtDock();
+}
+
 // ジャケットを飛ばせるとき(動画ではなく、ミニプレイヤーが見えている)
 function canFly() {
   return !REDUCED && player.current()?.type !== 'youtube' && !$('#miniPlayer').classList.contains('hidden');
 }
 
-function openNow() {
+function openNow(velocity = 0, { fly = true } = {}) {
   const np = $('#nowPlaying');
-  if (np.classList.contains('open')) return;
-  np.scrollTop = 0;
-  if (canFly()) {
+  const alreadyOpen = np.classList.contains('open');
+  if (!alreadyOpen) np.scrollTop = 0;
+  const shouldFly = fly && !alreadyOpen && canFly() && !sheetSpring.running && sheetSpring.value > sheetH() * 0.8;
+  if (shouldFly) {
     // 再生画面が開き切ったときのジャケット位置(一時停止中は少し小さい)へ向けて飛ばす
-    const offset = new DOMMatrix(getComputedStyle(np).transform).m42;
+    const offset = sheetSpring.value;
     const r = $('#artWrap').getBoundingClientRect();
     const scale = np.classList.contains('paused') ? PAUSED_SCALE : 1;
     const target = { getBoundingClientRect: () => new DOMRect(r.left + r.width * (1 - scale) / 2, r.top - offset + r.height * (1 - scale) / 2, r.width * scale, r.height * scale) };
     np.classList.add('flying');
     $('#miniArt').style.visibility = 'hidden';
-    flyArt($('#miniArt'), target, { radiusFrom: 6, radiusTo: 12 * scale })?.then(() => {
+    flyArt($('#miniArt'), target, { radiusFrom: 6, radiusTo: 14 * scale, duration: 380 })?.then(() => {
       np.classList.remove('flying');
       $('#miniArt').style.visibility = '';
     });
   }
   np.classList.add('open');
   np.setAttribute('aria-hidden', 'false');
+  updateThemeColorMeta();
   refreshMarquees();
   renderQueue();
   startViz();
-  setTimeout(placeYtDock, 450);
+  sheetSpring.to(0, {
+    velocity,
+    damping: 0.92,
+    response: 0.36,
+    onComplete: () => {
+      placeYtDock();
+      refreshMarquees();
+    },
+  });
 }
 
-function closeNow() {
+function closeNow(velocity = 0) {
   const np = $('#nowPlaying');
-  if (canFly() && np.classList.contains('open')) {
+  if (np.classList.contains('queue-mode')) setQueueMode(false, { animate: false });
+  if (canFly() && np.classList.contains('open') && sheetSpring.value < 90) {
     np.classList.add('flying');
     $('#miniArt').style.visibility = 'hidden';
-    flyArt($('#npArt'), $('#miniArt'), { radiusFrom: 12, radiusTo: 6, duration: 420 })?.then(() => {
+    flyArt($('#npArt'), $('#miniArt'), { radiusFrom: 14, radiusTo: 6, duration: 360 })?.then(() => {
       np.classList.remove('flying');
       $('#miniArt').style.visibility = '';
     });
   }
   np.classList.remove('open');
   np.setAttribute('aria-hidden', 'true');
-  $('#queuePanel').classList.add('hidden');
+  updateThemeColorMeta();
   placeYtDock();
+  const targetH = sheetH();
+  sheetSpring.to(targetH, {
+    velocity,
+    damping: 1.0,
+    response: 0.3,
+    onComplete: () => {
+      applySheetPosition(sheetH());
+      placeYtDock();
+    },
+  });
 }
 
 let seeking = false;
@@ -1479,44 +2035,67 @@ function restoreSession() {
   } catch { /* 無視 */ }
 }
 
-// ---------- 指での操作 ----------
-// 指の動きを追い、最初の数pxで縦横どちらの操作かを決める。onLock が false を返すとブラウザに任せる(スクロールなど)
+// ---------- 指・ポインターでの操作 ----------
+// 指（およびマウスドラッグ）の動きを追い、最初の数pxで縦横どちらの操作かを決める。
+// 速度は px/s で返す
 function bindSwipe(el, { canStart, onLock, onMove, onEnd }) {
   let g = null;
-  el.addEventListener('touchstart', (e) => {
+  const tracker = new VelocityTracker(90);
+
+  const start = (clientX, clientY, timeStamp, target, e) => {
     g = null;
-    if (e.touches.length !== 1 || !canStart(e)) return;
-    const t = e.touches[0];
-    g = { x: t.clientX, y: t.clientY, dx: 0, dy: 0, axis: null, hist: [] };
-  }, { passive: true });
-  el.addEventListener('touchmove', (e) => {
+    if (!canStart(e, target)) return;
+    tracker.reset(timeStamp, clientX, clientY);
+    g = { x: clientX, y: clientY, dx: 0, dy: 0, axis: null };
+  };
+
+  const move = (clientX, clientY, timeStamp, e) => {
     if (!g) return;
-    const t = e.touches[0];
-    g.dx = t.clientX - g.x;
-    g.dy = t.clientY - g.y;
+    g.dx = clientX - g.x;
+    g.dy = clientY - g.y;
     if (!g.axis) {
       if (Math.hypot(g.dx, g.dy) < 10) return;
       g.axis = Math.abs(g.dx) > Math.abs(g.dy) ? 'x' : 'y';
       if (onLock(g) === false) { g = null; return; }
     }
-    e.preventDefault();
-    g.hist.push([e.timeStamp, g.dx, g.dy]);
-    if (g.hist.length > 5) g.hist.shift();
+    if (e.cancelable) e.preventDefault();
+    tracker.add(timeStamp, g.dx, g.dy);
     onMove(g);
-  }, { passive: false });
+  };
+
   const finish = () => {
     const done = g;
     g = null;
     if (!done?.axis) return;
-    const [t0, x0, y0] = done.hist[0] || [0, 0, 0];
-    const [t1, x1, y1] = done.hist[done.hist.length - 1] || [0, 0, 0];
-    const dt = Math.max(1, t1 - t0);
-    done.vx = (x1 - x0) / dt;
-    done.vy = (y1 - y0) / dt;
+    const { vx, vy } = tracker.velocity();
+    done.vx = vx;
+    done.vy = vy;
     onEnd(done);
   };
+
+  el.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) { g = null; return; }
+    const t = e.touches[0];
+    start(t.clientX, t.clientY, e.timeStamp, e.target, e);
+  }, { passive: true });
+  el.addEventListener('touchmove', (e) => {
+    if (!g || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    move(t.clientX, t.clientY, e.timeStamp, e);
+  }, { passive: false });
   el.addEventListener('touchend', finish);
   el.addEventListener('touchcancel', finish);
+
+  // PCでのドラッグ操作も同様に扱えるようにする
+  el.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    start(e.clientX, e.clientY, e.timeStamp, e.target, e);
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!g) return;
+    move(e.clientX, e.clientY, e.timeStamp, e);
+  });
+  window.addEventListener('mouseup', finish);
 }
 
 const SPRING = 'cubic-bezier(.3, 1.35, .5, 1)';
@@ -1529,22 +2108,24 @@ function slideEls(els, dx, fade = 300) {
   });
 }
 
-// 指を離した勢いを保ったまま流すための長さ(ms)。速く払うほど短い
+// 指を離した勢いを保ったまま流すための長さ(ms)。v は px/s
 const FLING_EASE = 'cubic-bezier(.2, .65, .3, 1)';
 function flingDuration(remaining, v) {
-  const speed = Math.max(Math.abs(v), 0.6);
-  return Math.min(380, Math.max(180, (2.6 * Math.abs(remaining)) / speed));
+  const speedMs = Math.max(Math.abs(v) / 1000, 0.6);
+  return Math.min(380, Math.max(170, (2.4 * Math.abs(remaining)) / speedMs));
 }
 
-// 指を離したとき: 足りなければバネで戻し、十分なら払った向きへそのまま流し、次の曲を反対側から入れる
+// 指を離したとき: 運動量予測で戻すか曲送りするかを決める
 function finishSlide(els, g, width, action) {
   const from = els.map((el) => ({ transform: el.style.transform || 'none', opacity: el.style.opacity || '1' }));
   els.forEach((el) => { el.style.transform = ''; el.style.opacity = ''; });
-  const go = Math.abs(g.dx) > 80 || (Math.abs(g.vx) > 0.4 && Math.sign(g.vx) === Math.sign(g.dx));
+  const projected = g.dx + project(g.vx, 0.995);
+  const go = Math.abs(g.dx) > 85 || (Math.abs(projected) > 120 && Math.sign(projected) === Math.sign(g.dx));
   if (!go) {
-    els.forEach((el, i) => el.animate([from[i], { transform: 'none', opacity: 1 }], { duration: 420, easing: SPRING }));
+    els.forEach((el, i) => el.animate([from[i], { transform: 'none', opacity: 1 }], { duration: 400, easing: SPRING }));
     return;
   }
+  haptic(6);
   const dir = Math.sign(g.dx);
   const duration = flingDuration(width - Math.abs(g.dx), g.vx);
   trackSwiping = true;
@@ -1555,37 +2136,46 @@ function finishSlide(els, g, width, action) {
     action();
     outs.forEach((a) => a.cancel());
     els.forEach((el) => el.animate([{ transform: `translateX(${-dir * width * 0.5}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }],
-      { duration: 420, easing: EASE_OUT }));
+      { duration: 400, easing: EASE_OUT }));
     setTimeout(() => { trackSwiping = false; }, 100);
-  }, duration * 0.6);
+  }, duration * 0.58);
 }
 
-// 再生画面: 下に引くと閉じる(指に追従してバネで戻る)、左にスワイプで次の曲、右で前の曲
+// 再生画面: 下に引くと閉じる(動いている途中でも掴み直せるバネ制御)、左右スワイプで曲送り
 function bindSheetGestures() {
   const np = $('#nowPlaying');
   const moving = () => [$('#artWrap'), np.querySelector('.np-text')];
+  let dragStartY = 0;
+
   bindSwipe(np, {
-    canStart: (e) => !e.target.closest('input, .queue') && !trackSwiping,
+    canStart: (e) => !e.target.closest('input, .slider-wrap, .queue, button') && !trackSwiping,
     onLock: (g) => {
-      if (g.axis === 'x') return;
-      if (g.dy < 0 || np.scrollTop > 0) return false;
-      np.classList.add('dragging');
+      if (g.axis === 'x') return !np.classList.contains('queue-mode');
+      if (np.scrollTop > 0) return false;
+      if (g.dy < 0 && sheetSpring.value <= 0.5) return false;
+      sheetSpring.stop();
+      dragStartY = sheetSpring.value;
     },
     onMove: (g) => {
-      if (g.axis === 'x') slideEls(moving(), g.dx);
-      else np.style.transform = `translateY(${Math.max(0, g.dy)}px)`;
+      if (g.axis === 'x') {
+        slideEls(moving(), g.dx);
+      } else {
+        const raw = dragStartY + g.dy;
+        const nextY = raw < 0 ? rubberband(raw, 220, 0.45) : raw;
+        sheetSpring.set(nextY);
+      }
     },
     onEnd: (g) => {
       if (g.axis === 'x') { finishSlide(moving(), g, np.clientWidth, g.dx < 0 ? () => player.next() : player.prev); return; }
-      const close = g.dy > 140 || g.vy > 0.5;
-      np.classList.remove('dragging');
-      if (!close) {
-        np.classList.add('settling');
-        clearTimeout(np._settleTimer);
-        np._settleTimer = setTimeout(() => np.classList.remove('settling'), 600);
+      const H = sheetH();
+      const projected = sheetSpring.value + project(g.vy, 0.995);
+      const shouldClose = projected > H * 0.36 || (g.vy > 550 && sheetSpring.value > 24);
+      if (shouldClose) {
+        haptic(6);
+        closeNow(g.vy);
+      } else {
+        openNow(g.vy, { fly: false });
       }
-      np.style.transform = '';
-      if (close) closeNow();
     },
   });
 }
@@ -1603,15 +2193,19 @@ function bindMiniGestures() {
     },
     onMove: (g) => {
       if (g.axis === 'x') slideEls([body], g.dx, 260);
-      else mini.style.transform = `translateY(${Math.max(-70, g.dy * 0.6)}px)`;
+      else mini.style.transform = `translateY(${rubberband(Math.min(0, g.dy), 90, 0.65)}px)`;
     },
     onEnd: (g) => {
-      setTimeout(() => { miniSwiped = false; }, 400);
+      setTimeout(() => { miniSwiped = false; }, 380);
       if (g.axis === 'x') { finishSlide([body], g, mini.clientWidth, g.dx < 0 ? () => player.next() : player.prev); return; }
       const from = mini.style.transform;
       mini.style.transform = '';
-      if (g.dy < -30 || g.vy < -0.4) openNow();
-      else mini.animate([{ transform: from }, { transform: 'none' }], { duration: 420, easing: SPRING });
+      if (g.dy < -30 || g.vy < -400) {
+        haptic(6);
+        openNow(g.vy);
+      } else {
+        mini.animate([{ transform: from }, { transform: 'none' }], { duration: 400, easing: SPRING });
+      }
     },
   });
 }
@@ -1628,10 +2222,10 @@ function neighborTab(dx) {
 function placePeer(name) {
   const cur = $(`#view-${view}`);
   const el = $(`#view-${name}`);
-  renderView(name);
   el.classList.add('peer', 'swiped');
   el.classList.remove('hidden');
   Object.assign(el.style, { top: `${cur.offsetTop + window.scrollY}px`, left: `${cur.offsetLeft}px`, width: `${cur.offsetWidth}px` });
+  renderView(name);
   return el;
 }
 
@@ -1657,7 +2251,7 @@ function fadeTabs(g, p) {
   const next = g.peerName ? bar.querySelector(`button[data-tab="${g.peerName}"]`) : null;
   if (g.tabBtn && g.tabBtn !== next) g.tabBtn.style.color = '';
   g.tabBtn = next;
-  const mix = (k) => `color-mix(in srgb, var(--text) ${Math.round(k * 100)}%, var(--muted))`;
+  const mix = (k) => `color-mix(in oklab, var(--text) ${Math.round(k * 100)}%, var(--muted))`;
   cur.style.color = mix(1 - p);
   if (next) next.style.color = mix(p);
 }
@@ -1692,7 +2286,7 @@ function bindTabSwipe() {
   const W = () => window.innerWidth;
   // 曲が少なくて画面の下が空いていても効くように、画面全体で受ける
   bindSwipe(document.body, {
-    canStart: (e) => !e.target.closest('input, textarea, .chips, .segmented, .mini, .tabbar, .sheet, .action-sheet, .yt-dock, .drag-handle, .compare-btn'),
+    canStart: (e) => !e.target.closest('.slider-wrap, input, textarea, canvas, .chips, .segmented, .mini, .tabbar, .sheet, dialog, .yt-dock, .drag-handle, .compare-btn'),
     onLock: (g) => (g.axis === 'x' ? undefined : false),
     onMove: (g) => {
       const name = neighborTab(g.dx);
@@ -1701,8 +2295,8 @@ function bindTabSwipe() {
         g.peerName = name;
         g.peer = name ? placePeer(name) : null;
       }
-      // 隣のタブがない方向へは重たく少しだけ動く
-      const dx = name ? g.dx : g.dx * 0.25;
+      // 隣のタブがない方向へはゴム引き抵抗で柔らかく止める
+      const dx = name ? g.dx : rubberband(g.dx, W() * 0.45, 0.55);
       cur().style.transform = `translateX(${dx}px)`;
       if (g.peer) g.peer.style.transform = `translateX(${dx + (g.dx < 0 ? W() : -W())}px)`;
       const p = name ? Math.min(1, Math.abs(g.dx) / W()) : 0;
@@ -1716,12 +2310,13 @@ function bindTabSwipe() {
       el.style.transform = '';
       if (!peer) {
         settleTabs(250);
-        el.animate([{ transform: fromCur }, { transform: 'none' }], { duration: 420, easing: SPRING });
+        el.animate([{ transform: fromCur }, { transform: 'none' }], { duration: 400, easing: SPRING });
         return;
       }
       const fromPeer = peer.style.transform;
       const side = g.dx < 0 ? W() : -W();
-      const go = Math.abs(g.dx) > W() * 0.25 || (Math.abs(g.vx) > 0.4 && Math.sign(g.vx) === Math.sign(g.dx));
+      const projected = g.dx + project(g.vx, 0.995);
+      const go = Math.abs(g.dx) > W() * 0.25 || (Math.abs(projected) > W() * 0.35 && Math.sign(projected) === Math.sign(g.dx));
       if (!go) {
         const opt = { duration: 320, easing: EASE_OUT };
         settleTitle(g.title0, opt.duration);
@@ -1731,6 +2326,7 @@ function bindTabSwipe() {
           .finished.then((a) => { a.cancel(); clearPeer(peer); peer.classList.add('hidden'); });
         return;
       }
+      haptic(6);
       const opt = { duration: flingDuration(W() - Math.abs(g.dx), g.vx), easing: FLING_EASE, fill: 'forwards' };
       settleTitle(TITLES[g.peerName], opt.duration);
       settleTabs(opt.duration);
@@ -2066,12 +2662,13 @@ function toggleMute() {
   renderSound();
 }
 
-const isOpen = (sel) => !$(sel).classList.contains('hidden') && !$(sel).classList.contains('closing');
+const isOpen = (sel) => !!$(sel)?.open && !$(sel).hasAttribute('data-closing');
 
 // いちばん手前の画面を閉じる
 function closeTop() {
   if (isOpen('#dialog')) $('#dialogCancel').click();
   else if (isOpen('#actionSheet')) $('#actionSheet [data-cancel]').click();
+  else if ($('#nowPlaying').classList.contains('queue-mode')) setQueueMode(false);
   else if ($('#nowPlaying').classList.contains('open')) closeNow();
   else if (view === 'playlist') switchTab(listFrom);
   else return false;
@@ -2082,12 +2679,13 @@ function onKey(e) {
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
   const el = e.target instanceof Element ? e.target : document.body;
   const typing = el.closest('input, textarea, select, [contenteditable]');
+  if (isOpen('#dialog') || isOpen('#actionSheet')) return;
   if (e.key === 'Escape') {
-    if (typing && !isOpen('#dialog')) { if (el.id === 'searchInput') el.blur(); return; }
+    if (typing) { if (el.id === 'searchInput') el.blur(); return; }
     if (closeTop()) e.preventDefault();
     return;
   }
-  if (typing || isOpen('#dialog') || isOpen('#actionSheet')) return;
+  if (typing) return;
   const t = player.current();
   switch (e.key) {
     case ' ':
@@ -2120,6 +2718,10 @@ function onKey(e) {
 
 // ---------- イベント ----------
 function bind() {
+  setupModalFallbacks($('#actionSheet'));
+  setupModalFallbacks($('#dialog'));
+  enhanceSliders(document);
+  $('#npArt').addEventListener('load', updateArtTheme);
   bindSound();
   bindSync();
   bindCompare();
@@ -2177,8 +2779,11 @@ function bind() {
   });
   $('#favBtn').onclick = () => { const t = player.current(); if (t) toggleFavorite(t, $('#favBtn')); };
   $('#sleepBtn').onclick = sleepMenu;
-  $('#closeNowBtn').onclick = closeNow;
-  $('#queueBtn').onclick = () => { $('#queuePanel').classList.toggle('hidden'); renderQueue(); };
+  $('#closeNowBtn').onclick = () => closeNow();
+  $('#queueBtn').onclick = () => setQueueMode(!$('#nowPlaying').classList.contains('queue-mode'));
+  $('#artWrap').onclick = () => {
+    if ($('#nowPlaying').classList.contains('queue-mode')) setQueueMode(false);
+  };
   $('#playBtn').onclick = player.toggle;
   $('#prevBtn').onclick = player.prev;
   $('#nextBtn').onclick = () => player.next();
@@ -2195,6 +2800,7 @@ function bind() {
   const seek = $('#seekBar');
   seek.addEventListener('input', () => {
     seeking = true;
+    syncSlider(seek);
     $('#curTime').textContent = fmt((seek.value / 1000) * lastDur);
   });
   seek.addEventListener('change', () => {
@@ -2227,7 +2833,16 @@ function bind() {
     return blob;
   });
 
-  window.addEventListener('resize', () => { placeYtDock(); refreshMarquees(); });
+  window.addEventListener('resize', () => {
+    placeYtDock();
+    refreshMarquees();
+    if (!$('#nowPlaying').classList.contains('open') && !sheetSpring.running) sheetSpring.set(sheetH());
+    if (view === 'library') syncSegmented($('#libMode'));
+    if (view === 'sound') {
+      drawEqCurve(fx.settings.eq);
+      ['#fxSpatial', '#fxReverbType', '#fxVizMode'].forEach((s) => syncSegmented($(s)));
+    }
+  });
   $('#nowPlaying').addEventListener('scroll', placeYtDock, { passive: true });
 
   player.on('change', () => { renderNow(); renderQueue(); saveSession(); });
@@ -2257,7 +2872,9 @@ function bind() {
     const pct = dur ? (cur / dur) * 100 : 0;
     $('#miniProgressBar').style.transform = `scaleX(${pct / 100})`;
     if (!seeking) {
-      $('#seekBar').value = dur ? Math.round((cur / dur) * 1000) : 0;
+      const sb = $('#seekBar');
+      sb.value = dur ? Math.round((cur / dur) * 1000) : 0;
+      syncSlider(sb);
       $('#curTime').textContent = fmt(cur);
     }
     $('#durTime').textContent = fmt(dur);
@@ -2266,7 +2883,7 @@ function bind() {
 
 // ---------- アプリの更新 ----------
 // sw.js の CACHE の番号と合わせる
-const APP_VERSION = 43;
+const APP_VERSION = 44;
 
 // 新しい版が公開されたら取り込み、再生していなければその場で読み込み直す
 function registerUpdates() {
@@ -2289,6 +2906,7 @@ function registerUpdates() {
 }
 
 async function init() {
+  sheetSpring.set(sheetH());
   bind();
   renderControls();
   renderSound();

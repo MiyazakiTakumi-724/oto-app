@@ -23,6 +23,27 @@ export const PRESETS = {
   vocal: { name: 'ボーカル', eq: [-3, -2, 3, 6, 2] },
   clear: { name: 'クリア', eq: [-1, -1, 0, 4, 8] },
   acoustic: { name: 'アコースティック', eq: [4, 2, 0, 2, 4] },
+  lofi: { name: 'Lo-Fi', eq: [3, 2, -1, -4, -8] },
+  latenight: { name: '深夜', eq: [2, 1, 0, -2, -3] },
+};
+
+export const REVERB_TYPES = {
+  studio: {
+    name: 'スタジオ', seconds: 0.9, predelay: 0.010, rt60: 0.65, damping: 3.4, wetScale: 0.28,
+    reflections: [[6, 0.42], [11, 0.35], [16, 0.28], [23, 0.22], [31, 0.16]],
+  },
+  hall: {
+    name: 'ホール', seconds: 2.6, predelay: 0.022, rt60: 1.8, damping: 2.2, wetScale: 0.34,
+    reflections: [[11, 0.5], [19, 0.42], [27, 0.36], [36, 0.3], [48, 0.25], [61, 0.2], [77, 0.16]],
+  },
+  cathedral: {
+    name: '大聖堂', seconds: 4.2, predelay: 0.036, rt60: 3.2, damping: 1.5, wetScale: 0.40,
+    reflections: [[16, 0.48], [29, 0.42], [43, 0.38], [62, 0.32], [84, 0.27], [110, 0.22]],
+  },
+  plate: {
+    name: 'プレート', seconds: 2.0, predelay: 0.004, rt60: 1.5, damping: 1.2, wetScale: 0.32,
+    reflections: [[3, 0.55], [7, 0.48], [12, 0.42], [18, 0.36], [25, 0.3]],
+  },
 };
 
 const DEFAULTS = {
@@ -32,8 +53,11 @@ const DEFAULTS = {
   normalize: false,    // 曲ごとの音量差をならす
   preset: 'flat',
   eq: [0, 0, 0, 0, 0], // dB
+  bassBoost: 0,        // クリアベース（倍音ベースブースト）0〜100
+  warmth: 0,           // アナログの温かみ (Lo-Fi) 0〜100
   night: false,        // 小さい音を持ち上げ、大きい音を抑える
   reverb: 0,           // 0〜100
+  reverbType: 'hall',  // studio | hall | cathedral | plate
   speed: 1,            // 再生速度
   keepPitch: true,     // 速度を変えても音程はそのまま(false で、速くすると高く・遅くすると低くなる)
   vocal: 100,          // ボーカルの音量 % (0〜200)
@@ -42,13 +66,20 @@ const DEFAULTS = {
   spatial: 'off',      // off | 8d | surround
   spatialAmount: 80,   // 立体音響の強さ % (0〜100)
   rotation: 8,         // 8Dオーディオが1周する秒数
-  visualizer: false,
+  balance: 0,          // 左右バランス -100〜100
+  mono: false,         // モノラル統合（片耳モード）
+  vizMode: 'off',      // off | bars | wave | orb
+  visualizer: false,   // 後方互換用
 };
 
 function loadSettings() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || '{}');
-    return { ...DEFAULTS, ...s, eq: Array.isArray(s.eq) && s.eq.length === 5 ? s.eq : DEFAULTS.eq.slice() };
+    const merged = { ...DEFAULTS, ...s, eq: Array.isArray(s.eq) && s.eq.length === 5 ? s.eq : DEFAULTS.eq.slice() };
+    if (!s.vizMode && merged.visualizer) merged.vizMode = 'bars';
+    merged.visualizer = merged.vizMode !== 'off';
+    if (!REVERB_TYPES[merged.reverbType]) merged.reverbType = DEFAULTS.reverbType;
+    return merged;
   } catch {
     return { ...DEFAULTS, eq: DEFAULTS.eq.slice() };
   }
@@ -61,6 +92,9 @@ export const onChange = (fn) => listeners.push(fn);
 
 export function update(patch) {
   Object.assign(settings, patch);
+  if ('vizMode' in patch && !('visualizer' in patch)) settings.visualizer = settings.vizMode !== 'off';
+  else if ('visualizer' in patch && !('vizMode' in patch)) settings.vizMode = settings.visualizer ? 'bars' : 'off';
+  if (!REVERB_TYPES[settings.reverbType]) settings.reverbType = DEFAULTS.reverbType;
   try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch { /* 保存できなくても今回は反映する */ }
   apply();
   listeners.forEach((fn) => fn());
@@ -73,7 +107,7 @@ export function reset() {
 
 // 「元の音と比べる」を押している間は、音色や速さを変える効果をすべて止める(音量と曲ごとの音量補正はそのまま)
 let bypass = false;
-const NEUTRAL = { eq: [0, 0, 0, 0, 0], night: false, reverb: 0, vocal: 100, inst: 100, width: 0, spatial: 'off', speed: 1, keepPitch: true };
+const NEUTRAL = { eq: [0, 0, 0, 0, 0], bassBoost: 0, warmth: 0, night: false, reverb: 0, vocal: 100, inst: 100, width: 0, spatial: 'off', speed: 1, keepPitch: true };
 const live = () => (bypass ? { ...settings, ...NEUTRAL } : settings);
 
 export function setBypass(on) {
@@ -87,8 +121,9 @@ export const playbackRate = () => live().speed;
 export const keepsPitch = () => live().keepPitch !== false;
 
 // 元の音と比べて違いのある効果を使っているか
-export const hasEffects = () => settings.eq.some((g) => g !== 0) || settings.night || settings.reverb > 0 ||
-  settings.vocal !== 100 || settings.inst !== 100 || settings.width > 0 || settings.spatial !== 'off' || settings.speed !== 1;
+export const hasEffects = () => settings.eq.some((g) => g !== 0) || settings.bassBoost > 0 || settings.warmth > 0 ||
+  settings.night || settings.reverb > 0 || settings.vocal !== 100 || settings.inst !== 100 || settings.width > 0 ||
+  settings.spatial !== 'off' || settings.speed !== 1 || settings.balance !== 0 || settings.mono;
 
 // スライダーの位置(%)を音量の倍率にする。耳の感じ方に合わせて2乗のカーブにする(70%で約−6dB)
 export const volumeGain = (v = settings.volume) => Math.pow(Math.max(0, Math.min(100, v)) / 100, 2);
@@ -110,8 +145,9 @@ export const elementVolume = () => (graph || !nativeVolume ? 1 : volumeGain());
 // 音声処理グラフが必要な設定か(再生速度と無音カットは <audio> だけで実現できる)
 export const needsGraph = () => !!graph || settings.crossfade > 0 || settings.normalize ||
   settings.night || settings.reverb > 0 || settings.eq.some((g) => g !== 0) ||
+  settings.bassBoost > 0 || settings.warmth > 0 || settings.balance !== 0 || settings.mono ||
   settings.vocal !== 100 || settings.inst !== 100 || settings.width > 0 ||
-  settings.spatial !== 'off' || settings.visualizer || (!nativeVolume && settings.volume !== 100);
+  settings.spatial !== 'off' || settings.vizMode !== 'off' || settings.visualizer || (!nativeVolume && settings.volume !== 100);
 
 export const hasGraph = () => !!graph;
 
@@ -158,14 +194,67 @@ function makeImpulse(ctx, { seconds, predelay, rt60, reflections, damping }) {
   return buf;
 }
 
-const HALL = {
-  seconds: 2.6, predelay: 0.022, rt60: 1.8, damping: 2.2,
-  reflections: [[11, 0.5], [19, 0.42], [27, 0.36], [36, 0.3], [48, 0.25], [61, 0.2], [77, 0.16]],
-};
 const ROOM = {
   seconds: 0.6, predelay: 0.008, rt60: 0.3, damping: 4,
   reflections: [[7, 0.32], [10.5, 0.27], [13, 0.24], [17, 0.2], [22, 0.17], [28, 0.14], [35, 0.11]],
 };
+
+// 5バンドイコライザーの特定周波数における合成ゲイン (dB) を算出する
+export function eqResponseAt(eqGains, freqHz, sampleRate = 48000) {
+  let totalDb = 0;
+  const w = (2 * Math.PI * freqHz) / sampleRate;
+  const cosW = Math.cos(w);
+  const sinW = Math.sin(w);
+  const cos2W = 2 * cosW * cosW - 1;
+  const sin2W = 2 * sinW * cosW;
+
+  for (let i = 0; i < BANDS.length; i++) {
+    const gainDb = eqGains?.[i] || 0;
+    if (Math.abs(gainDb) < 1e-4) continue;
+    const band = BANDS[i];
+    const w0 = (2 * Math.PI * band.f) / sampleRate;
+    const cos0 = Math.cos(w0);
+    const sin0 = Math.sin(w0);
+    const A = Math.pow(10, gainDb / 40);
+    let b0, b1, b2, a0, a1, a2;
+
+    if (band.type === 'peaking') {
+      const alpha = sin0 / (2 * 0.9);
+      b0 = 1 + alpha * A;
+      b1 = -2 * cos0;
+      b2 = 1 - alpha * A;
+      a0 = 1 + alpha / A;
+      a1 = -2 * cos0;
+      a2 = 1 - alpha / A;
+    } else if (band.type === 'lowshelf') {
+      const alpha = sin0 / Math.SQRT2;
+      const twoSqrt = 2 * Math.sqrt(A) * alpha;
+      b0 = A * (A + 1 - (A - 1) * cos0 + twoSqrt);
+      b1 = 2 * A * (A - 1 - (A + 1) * cos0);
+      b2 = A * (A + 1 - (A - 1) * cos0 - twoSqrt);
+      a0 = A + 1 + (A - 1) * cos0 + twoSqrt;
+      a1 = -2 * (A - 1 + (A + 1) * cos0);
+      a2 = A + 1 + (A - 1) * cos0 - twoSqrt;
+    } else {
+      const alpha = sin0 / Math.SQRT2;
+      const twoSqrt = 2 * Math.sqrt(A) * alpha;
+      b0 = A * (A + 1 + (A - 1) * cos0 + twoSqrt);
+      b1 = -2 * A * (A - 1 + (A + 1) * cos0);
+      b2 = A * (A + 1 + (A - 1) * cos0 - twoSqrt);
+      a0 = A + 1 - (A - 1) * cos0 + twoSqrt;
+      a1 = 2 * (A - 1 - (A + 1) * cos0);
+      a2 = A + 1 - (A - 1) * cos0 - twoSqrt;
+    }
+
+    const numRe = b0 + b1 * cosW + b2 * cos2W;
+    const numIm = -b1 * sinW - b2 * sin2W;
+    const denRe = a0 + a1 * cosW + a2 * cos2W;
+    const denIm = -a1 * sinW - a2 * sin2W;
+    const mag2 = (numRe * numRe + numIm * numIm) / Math.max(1e-18, denRe * denRe + denIm * denIm);
+    totalDb += 10 * Math.log10(Math.max(1e-12, mag2));
+  }
+  return totalDb;
+}
 
 function biquad(ctx, type, f, q) {
   const b = ctx.createBiquadFilter();
@@ -517,6 +606,80 @@ function setLive(stage, path, on) {
   }
 }
 
+// クリアベース: 120Hz以下の低域にソフトサチュレーション倍音と深みのある低音ブーストを加えて輪郭を出す
+function buildBassStage(ctx, input) {
+  const out = ctx.createGain();
+  const dry = ctx.createGain();
+  input.connect(dry).connect(out);
+
+  const lp = biquad(ctx, 'lowpass', 120, Math.SQRT1_2);
+  const sat = shaper(ctx, (x) => Math.tanh(2.4 * x) / Math.tanh(2.4));
+  const shelf = biquad(ctx, 'lowshelf', 62);
+  shelf.gain.value = 4.5;
+  const wet = ctx.createGain();
+  wet.gain.value = 0;
+  input.connect(lp).connect(sat).connect(shelf).connect(wet).connect(out);
+
+  const level = ctx.createGain();
+  out.connect(level);
+  return { out: level, dry, wet, level };
+}
+
+// アナログの温かみ (Lo-Fi): 高域の角を丸めつつ、中低域に柔らかな厚みと微細な倍音を加える
+function buildWarmthStage(ctx, input) {
+  const lp = biquad(ctx, 'lowpass', 20000, 0.65);
+  const shelf = biquad(ctx, 'lowshelf', 220);
+  shelf.gain.value = 0;
+  const out = ctx.createGain();
+  const dry = ctx.createGain();
+  const sat = shaper(ctx, (x) => Math.tanh(1.8 * x) / Math.tanh(1.8));
+  const wet = ctx.createGain();
+  wet.gain.value = 0;
+
+  input.connect(lp).connect(shelf);
+  shelf.connect(dry).connect(out);
+  shelf.connect(sat).connect(wet).connect(out);
+  return { out, lp, shelf, dry, wet };
+}
+
+// 出力段: モノラル統合（片耳モード）と左右バランス
+function buildOutputStage(ctx, input) {
+  const monoOut = ctx.createChannelMerger(2);
+  const direct = ctx.createGain();
+  direct.gain.value = 1;
+  input.connect(direct);
+  const directSplit = ctx.createChannelSplitter(2);
+  direct.connect(directSplit);
+  directSplit.connect(monoOut, 0, 0);
+  directSplit.connect(monoOut, 1, 1);
+
+  const inSplit = ctx.createChannelSplitter(2);
+  input.connect(inSplit);
+  const sum = ctx.createGain();
+  sum.gain.value = 0.7071;
+  inSplit.connect(sum, 0);
+  inSplit.connect(sum, 1);
+  const monoGain = ctx.createGain();
+  monoGain.gain.value = 0;
+  sum.connect(monoGain);
+  monoGain.connect(monoOut, 0, 0);
+  monoGain.connect(monoOut, 0, 1);
+
+  if (ctx.createStereoPanner) {
+    const pan = ctx.createStereoPanner();
+    monoOut.connect(pan);
+    return { out: pan, direct, monoGain, pan, lGain: null, rGain: null };
+  }
+  const balSplit = ctx.createChannelSplitter(2);
+  const lGain = ctx.createGain();
+  const rGain = ctx.createGain();
+  const balMerge = ctx.createChannelMerger(2);
+  monoOut.connect(balSplit);
+  balSplit.connect(lGain, 0).connect(balMerge, 0, 0);
+  balSplit.connect(rGain, 1).connect(balMerge, 0, 1);
+  return { out: balMerge, direct, monoGain, pan: null, lGain, rGain };
+}
+
 // decks: [{ el: HTMLAudioElement }, ...]。ユーザー操作の中で呼ぶこと(AudioContext の起動制限のため)
 export function ensureGraph(decks) {
   if (!graph) {
@@ -550,19 +713,26 @@ export function ensureGraph(decks) {
 
       const vocal = buildVocalStage(ctx, input);
       const width = buildWidthStage(ctx, vocal.out);
-      let node = width.out.connect(preamp);
+      const bass = buildBassStage(ctx, width.out);
+      const warmth = buildWarmthStage(ctx, bass.out);
+      let node = warmth.out.connect(preamp);
       eq.forEach((f) => { node.connect(f); node = f; });
       node.connect(comp).connect(makeup);
       const spatial = buildSpatialStage(ctx, makeup);
       spatial.out.connect(dry).connect(mix);
       spatial.out.connect(revHp).connect(conv).connect(wet).connect(mix);
-      mix.connect(volume).connect(limiter).connect(ctx.destination);
+      const output = buildOutputStage(ctx, mix);
+      output.out.connect(volume).connect(limiter).connect(ctx.destination);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
       analyser.smoothingTimeConstant = 0.8;
       mix.connect(analyser);
 
-      graph = { ctx, input, preamp, eq, comp, makeup, dry, wet, conv, vocal, width, spatial, analyser, volume, impulse: false };
+      graph = {
+        ctx, input, preamp, eq, comp, makeup, dry, wet, conv,
+        vocal, width, bass, warmth, spatial, output, analyser, volume,
+        irCache: new Map(), reverbType: null, reverbSwapTimer: 0,
+      };
       decks.forEach((d) => {
         d.src = ctx.createMediaElementSource(d.el);
         d.norm = ctx.createGain();
@@ -585,6 +755,14 @@ export function resume() {
   if (graph && graph.ctx.state !== 'running') graph.ctx.resume().catch(() => {});
 }
 
+function getReverbBuffer(ctx, type) {
+  const key = REVERB_TYPES[type] ? type : 'hall';
+  if (!graph.irCache.has(key)) {
+    graph.irCache.set(key, makeImpulse(ctx, REVERB_TYPES[key]));
+  }
+  return graph.irCache.get(key);
+}
+
 function apply() {
   if (!graph) return;
   const { ctx, eq, comp, makeup, wet, dry, conv } = graph;
@@ -597,6 +775,19 @@ function apply() {
   // ブラウザのリミッターは常に少し(約0.8dB)持ち上げるので、その分を差し引く
   glide(graph.volume.gain, volumeGain() * LIMITER_MAKEUP, 0.03);
 
+  // クリアベース
+  const bAmt = Math.max(0, Math.min(1, (st.bassBoost || 0) / 100));
+  glide(graph.bass.wet.gain, bAmt * 0.65);
+  glide(graph.bass.level.gain, dbToGain(-bAmt * 2.4));
+
+  // アナログの温かみ (Lo-Fi)
+  const wAmt = Math.max(0, Math.min(1, (st.warmth || 0) / 100));
+  const cutoff = 20000 * Math.pow(2600 / 20000, wAmt);
+  glide(graph.warmth.lp.frequency, cutoff, 0.04);
+  glide(graph.warmth.shelf.gain, wAmt * 2.5);
+  glide(graph.warmth.dry.gain, 1 - wAmt * 0.16);
+  glide(graph.warmth.wet.gain, wAmt * 0.16);
+
   // イコライザーで持ち上げた分の音割れ対策。音量を下げているときはその余裕を使い、足りない分だけ先に下げる
   // (全体を下げすぎると、持ち上げたのに効きが弱く感じるため。音量を上げたときに大きくなる向きは保つ)
   const boost = Math.max(0, ...st.eq);
@@ -604,28 +795,61 @@ function apply() {
   glide(graph.preamp.gain, dbToGain(-Math.max(0, boost * 0.7 - headroom * 0.5)));
   eq.forEach((f, i) => glide(f.gain, st.eq[i] || 0));
 
-  // ナイトモード: ゆるやかに圧縮する(ブラウザの圧縮器は自動で音量を持ち上げるので、補正は控えめ)
+  // ナイトモード: 滑らかに補間してON/OFF時のクリック音を防ぐ
+  comp.attack.value = 0.02;
+  comp.release.value = 0.35;
   if (st.night) {
-    comp.threshold.value = -26;
-    comp.knee.value = 18;
-    comp.ratio.value = 3;
-    comp.attack.value = 0.02;
-    comp.release.value = 0.35;
+    glide(comp.threshold, -26, 0.04);
+    glide(comp.knee, 18, 0.04);
+    glide(comp.ratio, 3, 0.04);
     glide(makeup.gain, dbToGain(-2));
   } else {
-    comp.threshold.value = 0;
-    comp.knee.value = 0;
-    comp.ratio.value = 1;
+    glide(comp.threshold, 0, 0.04);
+    glide(comp.knee, 0, 0.04);
+    glide(comp.ratio, 1, 0.04);
     glide(makeup.gain, 1);
   }
 
-  if (settings.reverb > 0 && !graph.impulse) {
-    conv.buffer = makeImpulse(ctx, HALL);
-    graph.impulse = true;
-  }
-  const r = st.reverb / 100;
-  glide(wet.gain, r * 0.32);
+  // リバーブ（空間タイプ変更時は一時的にwetを絞って音切れ・クリックを防ぐ）
+  const revType = REVERB_TYPES[st.reverbType] ? st.reverbType : 'hall';
+  const revSpec = REVERB_TYPES[revType];
+  const r = Math.max(0, Math.min(1, (st.reverb || 0) / 100));
+  const targetWet = r * revSpec.wetScale;
   glide(dry.gain, 1 - r * 0.2);
+
+  if (settings.reverb > 0 || graph.reverbType) {
+    if (!graph.reverbType) {
+      conv.buffer = getReverbBuffer(ctx, revType);
+      graph.reverbType = revType;
+      glide(wet.gain, targetWet);
+    } else if (graph.reverbType !== revType) {
+      clearTimeout(graph.reverbSwapTimer);
+      glide(wet.gain, 0, 0.015);
+      graph.reverbSwapTimer = setTimeout(() => {
+        if (!graph) return;
+        conv.buffer = getReverbBuffer(ctx, revType);
+        graph.reverbType = revType;
+        const liveR = Math.max(0, Math.min(1, (live().reverb || 0) / 100));
+        wet.gain.setTargetAtTime(liveR * REVERB_TYPES[revType].wetScale, ctx.currentTime, 0.03);
+      }, 45);
+    } else {
+      glide(wet.gain, targetWet);
+    }
+  } else {
+    glide(wet.gain, 0);
+  }
+
+  // モノラル統合と左右バランス
+  const out = graph.output;
+  glide(out.direct.gain, st.mono ? 0 : 1, 0.04);
+  glide(out.monoGain.gain, st.mono ? 1 : 0, 0.04);
+  const panVal = Math.max(-1, Math.min(1, (st.balance || 0) / 100));
+  if (out.pan) {
+    glide(out.pan.pan, panVal, 0.03);
+  } else if (out.lGain && out.rGain) {
+    glide(out.lGain.gain, panVal > 0 ? 1 - panVal : 1, 0.03);
+    glide(out.rGain.gain, panVal < 0 ? 1 + panVal : 1, 0.03);
+  }
 
   const { vocal, width, spatial } = graph;
   const v = st.vocal / 100;
@@ -677,6 +901,13 @@ function apply() {
 export function readSpectrum(buf) {
   if (!graph) return false;
   graph.analyser.getByteFrequencyData(buf);
+  return true;
+}
+
+// ビジュアライザー用: 時間領域の波形(0〜255)を buf に入れる。音声処理を使っていなければ false
+export function readWaveform(buf) {
+  if (!graph) return false;
+  graph.analyser.getByteTimeDomainData(buf);
   return true;
 }
 
